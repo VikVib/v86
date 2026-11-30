@@ -51,16 +51,15 @@ function initialize(options)
             cpu.set_jit_config(4, options.jit_threshold);
 
         const run_slice = cpu.main_loop;
-        cpu.main_loop = () => {
-            const start = performance.now();
-            let delay = run_slice();
-            if(delay > 0 || start - last_interaction < 100) return delay;
-            if(profile === "eco") return 2;
-            const deadline = start + active_budgets[profile];
-            // Keep at least one task boundary after every few milliseconds.
-            for(let slices = 1; delay <= 0 && slices < 6 && performance.now() < deadline; slices++)
-                delay = run_slice();
-            return delay;
+        if(cpu.wm.exports["main_loop_budget"]) cpu.main_loop = () => {
+            const budget = active_budgets[profile];
+            if(!budget || performance.now() - last_interaction < 100)
+            {
+                const delay = run_slice();
+                return profile === "eco" && delay <= 0 ? 2 : delay;
+            }
+            // The Rust loop still services device timers and IRQs inside the slice.
+            return cpu.wm.exports["main_loop_budget"](budget);
         };
         loaded = true;
         self.postMessage({ type: "ready" });

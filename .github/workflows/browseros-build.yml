@@ -53,6 +53,9 @@ jobs:
           for mode in debug release fallback; do
             BROWSEROS_BUILD="$mode" node tests/api/browseros-engine-smoke.js
           done
+          for mode in release fallback; do
+            BROWSEROS_BUILD="$mode" node tests/api/browseros-svga.js
+          done
       - name: Record build manifest
         run: |
           git rev-parse HEAD > build/browseros-commit.txt

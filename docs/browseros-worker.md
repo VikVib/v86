@@ -74,3 +74,11 @@ python3 tools/browseros/package.py input.html output.html --profiler
 ```
 The input must be the portable BrowserOS 0.24 HTML. The resulting HTML embeds
 the binaries and links to the source revision.
+
+The release engine converts four 32-bit SVGA pixels per SIMD operation on
+supported browsers. The fallback WASM uses scalar conversion. Both limit
+conversion to visible pixels in dirty pages, including partial pages when the
+guest pans or flips the display. The portable manager's Maximum CPU mode
+uses a 7 ms CPU slice target and allows up to 60 FPS in automatic display
+mode. Input temporarily uses the ordinary short slices. Actual frame rate
+depends on the guest, available CPU time and framebuffer upload cost.

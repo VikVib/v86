@@ -3376,6 +3376,11 @@ pub unsafe fn segment_prefix_op(seg: i32) {
 
 #[no_mangle]
 pub unsafe fn main_loop() -> f64 {
+    main_loop_budget(TIME_PER_FRAME)
+}
+
+#[no_mangle]
+pub unsafe fn main_loop_budget(budget_ms: f64) -> f64 {
     profiler::stat_increment(stat::MAIN_LOOP);
 
     let start = js::microtick();
@@ -3405,7 +3410,7 @@ pub unsafe fn main_loop() -> f64 {
             return t;
         }
 
-        if now - start > TIME_PER_FRAME {
+        if now - start > budget_ms {
             break;
         }
     }
