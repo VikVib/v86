@@ -1272,6 +1272,7 @@ VGAScreen.prototype.update_vga_size = function()
 
 VGAScreen.prototype.update_layers = function()
 {
+    this.layers_dirty = true;
     if(!this.graphical_mode)
     {
         this.text_mode_redraw();
@@ -2572,7 +2573,11 @@ VGAScreen.prototype.screen_fill_buffer = function()
     {
         this.vga_replot();
         this.vga_redraw();
-        this.screen.update_buffer(this.layers);
+        if(this.layers_dirty || this.diff_addr_min <= this.diff_addr_max)
+        {
+            this.screen.update_buffer(this.layers);
+            this.layers_dirty = false;
+        }
     }
 
     this.reset_diffs();

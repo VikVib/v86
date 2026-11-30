@@ -498,7 +498,22 @@ pub fn gen_modrm_resolve_with_esp_offset(
 
 pub fn gen_set_reg8_r(ctx: &mut JitContext, dest: u32, src: u32) {
     // generates: reg8[r_dest] = reg8[r_src]
-    if src != dest {
+    if src == dest {
+        return;
+    }
+    if (regs::AH..=regs::BH).contains(&src) && (regs::AH..=regs::BH).contains(&dest) {
+        // Both bytes are already in bits 8..15. Preserve all other bits
+        // without shifting the source down and then back up.
+        ctx.builder.get_local(&ctx.register_locals[(src - 4) as usize]);
+        ctx.builder.const_i32(0xFF00);
+        ctx.builder.and_i32();
+        ctx.builder.get_local(&ctx.register_locals[(dest - 4) as usize]);
+        ctx.builder.const_i32(!0xFF00);
+        ctx.builder.and_i32();
+        ctx.builder.or_i32();
+        ctx.builder.set_local(&ctx.register_locals[(dest - 4) as usize]);
+    }
+    else {
         gen_get_reg8(ctx, src);
         gen_set_reg8_unmasked(ctx, dest);
     }

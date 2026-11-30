@@ -126,7 +126,7 @@ else if(globalThis["scheduler"] && typeof globalThis["scheduler"]["postTask"] ==
     v86.prototype.unregister_yield = function() {};
 }
 else if(typeof MessageChannel !== "undefined" && typeof location !== "undefined" &&
-        location.href.includes("use-message-channel"))
+        (typeof document === "undefined" || location.href.includes("use-message-channel")))
 {
     // Experimental local scheduler: avoid a cross-thread round trip per CPU slice.
     // A task boundary still separates slices, and delayed HLT wakeups use a timer.

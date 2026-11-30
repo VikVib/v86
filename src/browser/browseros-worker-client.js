@@ -9,7 +9,7 @@ import { MouseAdapter } from "./mouse.js";
 // It uses hosted ES modules. The ordinary V86 constructor remains unchanged.
 export class BrowserOSWorker
 {
-    constructor(options, container, { renderer = "canvas", fps = 30 } = {})
+    constructor(options, container, { renderer = "canvas", fps = 60, worker_url, wasm_module, worker_type = "module" } = {})
     {
         if(typeof Worker !== "function" || typeof MessageChannel !== "function")
             throw new Error("Dedicated Workers and MessageChannel are required");
@@ -28,9 +28,10 @@ export class BrowserOSWorker
             const image = config[name];
             if(image && image.url) image.url = new URL(image.url, document.baseURI).href;
         }
+        config.wasm_module = wasm_module;
         config.wasm_path = options.wasm_path
             ? new URL(options.wasm_path, document.baseURI).href
-            : new URL("../../build/v86-debug.wasm", import.meta.url).href;
+            : wasm_module ? undefined : new URL("../../build/v86-debug.wasm", import.meta.url).href;
 
         this.closed = false;
         this.loaded = false;
@@ -44,9 +45,8 @@ export class BrowserOSWorker
         this.last_frame = -Infinity;
         this.frame_interval = 1000 / Math.max(1, Math.min(60, Number(fps) || 30));
 
-        const url = new URL("./browseros-cpu-worker.js", import.meta.url);
-        url.searchParams.set("use-message-channel", "1");
-        this.worker = new Worker(url, { type: "module", name: "BrowserOS CPU" });
+        const url = worker_url || new URL("./browseros-cpu-worker.js", import.meta.url);
+        this.worker = new Worker(url, { type: worker_type, name: "BrowserOS CPU" });
         this.ready = new Promise((resolve, reject) => {
             this.resolve_ready = resolve;
             this.reject_ready = reject;
@@ -78,7 +78,8 @@ export class BrowserOSWorker
 
         const loop = now => {
             if(this.closed) return;
-            if(this.loaded && !this.frame_pending && now - this.last_frame >= this.frame_interval)
+            if(this.loaded && !this.frame_pending && (this.running || this.full_redraw) &&
+                now - this.last_frame + 1 >= this.frame_interval)
             {
                 this.frame_pending = true;
                 this.last_frame = now;
@@ -110,6 +111,7 @@ export class BrowserOSWorker
                 if(message.name === "emulator-started") this.running = true;
                 if(message.name === "emulator-stopped") this.running = false;
                 this.remote_bus.send(message.name, message.value);
+                if(message.name === "emulator-stopped") this.full_redraw = true;
                 break;
             case "frame":
                 this.frame_pending = false;
@@ -187,6 +189,12 @@ export class BrowserOSWorker
     }
 
     run() { return this.call("run"); }
+    set_profile(profile) { return this.call("set_profile", profile); }
+    get_metrics() { return this.call("get_metrics"); }
+    keyboard_send_scancodes(codes)
+    {
+        for(const code of codes) this.bus.send("keyboard-code", code);
+    }
     stop() { return this.call("stop"); }
     restart() { return this.call("restart"); }
     save_state() { return this.call("save_state"); }
