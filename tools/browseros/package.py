@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+from storage_performance import tune_storage
 
 tools = Path(__file__).resolve().parent
 root = tools.parents[1]
@@ -81,7 +82,7 @@ def main():
         panel_start = html.index("<style>\n#browseros-performance-dialog")
         html = html[:panel_start] + "</body></html>"
         html = html.replace('<button id="browseros-performance-open" type="button">Performance</button>', "", 1)
-    html = tune_manager(html)
+    html = tune_storage(tune_manager(html))
     marker = '<script id="portable-resources" type="application/json">'
     prefix, remainder = html.split(marker, 1)
     packed, suffix = remainder.split("</script>", 1)

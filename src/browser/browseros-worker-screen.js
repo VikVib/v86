@@ -86,11 +86,22 @@ WorkerScreen.prototype.update_buffer = function(layers)
         const width = right - left, height = bottom - top;
         if(width <= 0 || height <= 0) continue;
         const sx = layer.buffer_x + left, sy = layer.buffer_y + top;
-        const pixels = new Uint8ClampedArray(width * height * 4);
-        for(let y = 0; y < height; y++)
+        const row_bytes = width * 4;
+        let pixels;
+        if(sx === 0 && width === image.width)
         {
-            const offset = ((sy + y) * image.width + sx) * 4;
-            pixels.set(image.data.subarray(offset, offset + width * 4), y * width * 4);
+            // Transfer one owned copy when the whole dirty region is contiguous.
+            const offset = sy * row_bytes;
+            pixels = image.data.slice(offset, offset + height * row_bytes);
+        }
+        else
+        {
+            pixels = new Uint8ClampedArray(height * row_bytes);
+            for(let y = 0; y < height; y++)
+            {
+                const offset = ((sy + y) * image.width + sx) * 4;
+                pixels.set(image.data.subarray(offset, offset + row_bytes), y * row_bytes);
+            }
         }
         this.layers.push({ x: layer.screen_x + left, y: layer.screen_y + top, width, height, pixels });
     }

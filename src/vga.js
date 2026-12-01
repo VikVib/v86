@@ -2570,8 +2570,8 @@ VGAScreen.prototype.screen_fill_buffer = function()
     }
     else
     {
-        this.vga_replot();
-        this.vga_redraw();
+        if(this.diff_plot_min <= this.diff_plot_max) this.vga_replot();
+        if(this.diff_addr_min <= this.diff_addr_max) this.vga_redraw();
         if(this.layers_dirty || this.diff_addr_min <= this.diff_addr_max)
         {
             this.screen.update_buffer(this.layers);
