@@ -77,6 +77,19 @@ pub const JIT_THRESHOLD: u32 = 200 * 1000;
 
 // Experimental runtime threshold; retain the upstream default.
 static mut JIT_HOTNESS_THRESHOLD: u32 = JIT_THRESHOLD;
+static mut ADAPTIVE_JIT: bool = false;
+
+fn hotness_threshold(base: u32, entry_points: usize, free_slots: usize, invalidated: bool) -> u32 {
+    if invalidated || free_slots < WASM_TABLE_SIZE as usize / 4 {
+        (base * 2).min(800_000)
+    }
+    else if entry_points <= 4 && free_slots > WASM_TABLE_SIZE as usize / 2 {
+        (base / 2).max(50_000)
+    }
+    else {
+        base
+    }
+}
 
 // less branches will generate if-else, more will generate brtable
 pub const BRTABLE_CUTOFF: usize = 10;
@@ -140,6 +153,7 @@ struct JitState {
     pages: HashMap<Page, PageInfo>,
     wasm_table_index_free_list: Vec<WasmTableIndex>,
     compiling: Option<(WasmTableIndex, CompilingPageState)>,
+    invalidation_backoff: u8,
     #[cfg(debug_assertions)]
     wasm_table_index_to_page: HashMap<WasmTableIndex, HashSet<Page>>,
 }
@@ -227,6 +241,7 @@ impl JitState {
 
             wasm_table_index_free_list: Vec::from_iter(wasm_table_indices),
             compiling: None,
+            invalidation_backoff: 0,
 
             #[cfg(debug_assertions)]
             wasm_table_index_to_page: HashMap::new(),
@@ -1096,6 +1111,7 @@ pub fn codegen_finalize_finished(
         Some((in_progress_wasm_table_index, CompilingPageState::CompilingWritten)) => {
             dbg_assert!(wasm_table_index == in_progress_wasm_table_index);
 
+            ctx.invalidation_backoff = 8;
             profiler::stat_increment(stat::INVALIDATE_MODULE_WRITTEN_WHILE_COMPILED);
             free_wasm_table_index(&mut ctx, wasm_table_index);
             check_jit_state_invariants(&mut ctx);
@@ -1108,6 +1124,7 @@ pub fn codegen_finalize_finished(
         },
     };
 
+    ctx.invalidation_backoff = ctx.invalidation_backoff.saturating_sub(1);
     let compiled_pages: HashSet<Page> = pages.keys().copied().collect();
 
     #[cfg(debug_assertions)]
@@ -2166,6 +2183,8 @@ pub fn jit_increase_hotness_and_maybe_compile(
 
     let mut ctx = get_jit_state();
     let is_compiling = ctx.compiling.is_some();
+    let free_slots = ctx.wasm_table_index_free_list.len();
+    let invalidated = ctx.invalidation_backoff != 0;
     let page = Page::page_of(phys_address);
     let (hotness, entry_points) = ctx.entry_points.entry(page).or_insert_with(|| {
         cpu::tlb_set_has_code(page, true);
@@ -2178,10 +2197,17 @@ pub fn jit_increase_hotness_and_maybe_compile(
     }
 
     *hotness = hotness.saturating_add(heat);
-    if *hotness >= unsafe { JIT_HOTNESS_THRESHOLD } {
-        if is_compiling {
-            return;
-        }
+    let base = unsafe { JIT_HOTNESS_THRESHOLD };
+    if is_compiling || *hotness < base / 2 {
+        return;
+    }
+    let threshold = if unsafe { ADAPTIVE_JIT } {
+        hotness_threshold(base, entry_points.len(), free_slots, invalidated)
+    }
+    else {
+        base
+    };
+    if *hotness >= threshold {
         // only try generating if we're in the correct address space
         if cpu::translate_address_read_no_side_effects(virt_address) == Ok(phys_address) {
             *hotness = 0;
@@ -2254,6 +2280,7 @@ fn jit_dirty_page_ctx(ctx: &mut JitState, page: Page) {
     {
         profiler::stat_increment(stat::INVALIDATE_PAGE_HAD_CODE);
         did_have_code = true;
+        ctx.invalidation_backoff = 8;
 
         free(ctx, wasm_table_index);
         for wasm_table_index in hidden_wasm_table_indices {
@@ -2513,6 +2540,7 @@ pub unsafe fn set_jit_config(index: u32, value: u32) {
         2 => JIT_USE_LOOP_SAFETY = value != 0,
         3 => MAX_EXTRA_BASIC_BLOCKS = value,
         4 => JIT_HOTNESS_THRESHOLD = value.clamp(50_000, 800_000),
+        5 => ADAPTIVE_JIT = value != 0,
         _ => dbg_assert!(false),
     }
 }
@@ -2525,6 +2553,7 @@ pub unsafe fn get_jit_config(index: u32) -> u32 {
         2 => JIT_USE_LOOP_SAFETY as u32,
         3 => MAX_EXTRA_BASIC_BLOCKS as u32,
         4 => JIT_HOTNESS_THRESHOLD,
+        5 => ADAPTIVE_JIT as u32,
         _ => 0,
     }
 }

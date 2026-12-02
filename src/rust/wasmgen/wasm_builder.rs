@@ -67,6 +67,19 @@ impl FunctionType {
     pub const LAST: FunctionType = FunctionType::FN4_I32_I64_I64_I32_RET;
 }
 
+// Subopcodes of the WebAssembly SIMD instruction prefix (0xFD).
+#[derive(Clone, Copy)]
+pub enum PackedFloatOp {
+    Add32 = 0xE4,
+    Sub32 = 0xE5,
+    Mul32 = 0xE6,
+    Div32 = 0xE7,
+    Add64 = 0xF0,
+    Sub64 = 0xF1,
+    Mul64 = 0xF2,
+    Div64 = 0xF3,
+}
+
 pub const WASM_MODULE_ARGUMENT_COUNT: u8 = 1;
 
 pub struct WasmBuilder {
@@ -688,6 +701,21 @@ impl WasmBuilder {
         self.instruction_body.push(op::OP_I32LOAD8U);
         self.instruction_body.push(op::MEM_NO_ALIGN);
         write_leb_u32(&mut self.instruction_body, byte_offset);
+    }
+
+    pub fn load_v128(&mut self, byte_offset: u32) {
+        self.instruction_body.extend_from_slice(&[0xFD, 0x00, op::MEM_NO_ALIGN]);
+        write_leb_u32(&mut self.instruction_body, byte_offset);
+    }
+
+    pub fn store_v128(&mut self, byte_offset: u32) {
+        self.instruction_body.extend_from_slice(&[0xFD, 0x0B, op::MEM_NO_ALIGN]);
+        write_leb_u32(&mut self.instruction_body, byte_offset);
+    }
+
+    pub fn packed_float_op(&mut self, op: PackedFloatOp) {
+        self.instruction_body.push(0xFD);
+        write_leb_u32(&mut self.instruction_body, op as u32);
     }
 
     pub fn load_unaligned_i64(&mut self, byte_offset: u32) {

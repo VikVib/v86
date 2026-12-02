@@ -27,6 +27,8 @@ jobs:
           node-version: '24.17.0'
       - name: Set up compiler toolchain
         run: |
+          sudo apt-get update
+          sudo apt-get install -y nasm
           rustup toolchain install stable --profile minimal
           rustup target add wasm32-unknown-unknown
           rustup component add rustfmt
@@ -52,6 +54,7 @@ jobs:
         run: |
           for mode in debug release fallback; do
             BROWSEROS_BUILD="$mode" node tests/api/browseros-engine-smoke.js
+            BROWSEROS_BUILD="$mode" node tests/api/browseros-cpu.js
           done
           for mode in release fallback; do
             BROWSEROS_BUILD="$mode" node tests/api/browseros-svga.js

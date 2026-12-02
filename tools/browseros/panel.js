@@ -215,6 +215,12 @@ async function createMain(engine, config)
             emulator.add_listener("emulator-loaded", () => { clearTimeout(timer); resolve(); });
             emulator.add_listener("download-error", () => { clearTimeout(timer); reject(new Error("Benchmark BIOS load failed.")); });
         });
+        const cpu = emulator.v86.cpu;
+        if(engine === "custom" && cpu.wm.exports["main_loop_budget_at"])
+        {
+            cpu.set_jit_config(4, 100000);
+            cpu.set_jit_config(5, 1);
+        }
         return emulator;
     } catch(error) {
         await emulator.destroy();

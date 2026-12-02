@@ -7,6 +7,7 @@ let screen = null;
 let loaded = false;
 let profile = "balanced";
 let last_interaction = -Infinity;
+let cpu_budget = 1;
 const active_budgets = { balanced: 3, performance: 5 };
 const profiles = new Set(["balanced", "performance", "eco"]);
 let rpc_queue = Promise.resolve();
@@ -47,19 +48,28 @@ function initialize(options)
     emulator.add_listener("download-error", () => report_error("Guest image download failed"));
     emulator.add_listener("emulator-loaded", () => {
         const cpu = emulator.v86.cpu;
-        if(Number.isInteger(options.jit_threshold) && options.jit_threshold > 0)
-            cpu.set_jit_config(4, options.jit_threshold);
-
         const run_slice = cpu.main_loop;
-        if(cpu.wm.exports["main_loop_budget"]) cpu.main_loop = () => {
-            const budget = active_budgets[profile];
-            if(!budget || performance.now() - last_interaction < 100)
-            {
-                const delay = run_slice();
-                return profile === "eco" && delay <= 0 ? 2 : delay;
-            }
-            // The Rust loop still services device timers and IRQs inside the slice.
-            return cpu.wm.exports["main_loop_budget"](budget);
+        const exports = cpu.wm.exports;
+        const run_timed_slice = exports["main_loop_budget_at"];
+        const fixed_threshold = Number.isInteger(options.jit_threshold) && options.jit_threshold > 0;
+        if(fixed_threshold) cpu.set_jit_config(4, options.jit_threshold);
+        else if(run_timed_slice)
+        {
+            cpu.set_jit_config(4, 100000);
+            cpu.set_jit_config(5, 1);
+        }
+
+        if(exports["main_loop_budget"]) cpu.main_loop = () => {
+            const start = performance.now();
+            const interaction = start - last_interaction < 100;
+            const limit = active_budgets[profile] || 1;
+            const budget = interaction ? 1 : Math.min(cpu_budget, limit);
+            // Share the scheduling timestamp with the Rust loop. Device timer
+            // and interrupt checks inside each slice keep their original cadence.
+            const delay = run_timed_slice ? run_timed_slice(budget, start) :
+                budget === 1 ? run_slice() : exports["main_loop_budget"](budget);
+            cpu_budget = delay > 0 || interaction ? 1 : Math.min(budget + 0.5, limit);
+            return profile === "eco" && delay <= 0 ? 2 : delay;
         };
         loaded = true;
         self.postMessage({ type: "ready" });
@@ -74,8 +84,8 @@ async function handle_rpc(message)
     switch(message.method)
     {
         case "run": await emulator.run(); break;
-        case "stop": await emulator.stop(); break;
-        case "restart": emulator.restart(); break;
+        case "stop": await emulator.stop(); cpu_budget = 1; break;
+        case "restart": emulator.restart(); cpu_budget = 1; break;
         case "get_instruction_counter": result = emulator.get_instruction_counter(); break;
         case "get_metrics": {
             const cpu = emulator.v86.cpu;
@@ -89,6 +99,7 @@ async function handle_rpc(message)
         case "set_profile":
             if(!profiles.has(args[0])) throw new Error("Unknown CPU scheduling profile");
             profile = args[0];
+            cpu_budget = 1;
             break;
         case "save_state":
             // Worker processing is serialized; the CPU cannot mutate state
@@ -98,6 +109,7 @@ async function handle_rpc(message)
         case "restore_state":
             await emulator.stop();
             await emulator.restore_state(args[0]);
+            cpu_budget = 1;
             break;
         case "destroy":
             await emulator.destroy();

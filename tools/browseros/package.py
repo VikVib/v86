@@ -68,6 +68,56 @@ def tune_manager(html):
         "        let delay = owner.original.call(this);\n"
         "        if (profile.idle && delay <= 0) return profile.idle;",
     )
+    # The main-thread manager embeds custom JavaScript for disk and snapshot
+    # handling. Wire the new exports into that existing manager.
+    old_loop = (
+        "        if (start - owner.lastInput < 100 || inputPending()) return owner.original.call(this);\n"
+        "        const budgetedLoop = owner.cpu.wm?.exports?.main_loop_budget;\n"
+        "        if (profile.budget && budgetedLoop) return budgetedLoop(profile.budget);"
+    )
+    adaptive_loop = """        const exports = owner.cpu.wm?.exports;
+        const interacting = start - owner.lastInput < 100 || inputPending();
+        const limit = profile.budget || 1;
+        if (exports?.main_loop_budget_at) {
+          const budget = interacting ? 1 : Math.min(owner.cpuBudget || 1, limit);
+          const delay = exports.main_loop_budget_at(budget, start);
+          owner.cpuBudget = delay > 0 || interacting ? 1 : Math.min(budget + 0.5, limit);
+          return profile.idle && delay <= 0 ? profile.idle : delay;
+        }
+        if (interacting) return owner.original.call(this);
+        if (profile.budget && exports?.main_loop_budget) return exports.main_loop_budget(profile.budget);"""
+    if old_loop in html:
+        html = html.replace(old_loop, adaptive_loop, 1)
+    elif adaptive_loop not in html:
+        raise ValueError("BrowserOS CPU scheduling hook is missing")
+    old_jit = '      if (runtime === "custom") emu.v86?.cpu?.set_jit_config?.(4, Number($("#jit-threshold").value));'
+    adaptive_jit = '      if (runtime === "custom") configureCustomJIT(emu, $("#jit-threshold").value);'
+    if old_jit in html:
+        html = html.replace(old_jit, adaptive_jit, 1)
+        html = html.replace(
+            '      if (id === "jit-threshold" && active?.config.runtimeEngine === "custom") active.emu.v86?.cpu?.set_jit_config?.(4, Number(control.value));',
+            '      if (id === "jit-threshold" && active?.config.runtimeEngine === "custom") configureCustomJIT(active.emu, control.value);',
+            1,
+        )
+        html = html.replace("  function updateEngineStatus() {", """  function configureCustomJIT(emu, value) {
+    const cpu = emu.v86?.cpu;
+    cpu?.set_jit_config?.(4, value === "auto" ? 100000 : Number(value));
+    if (cpu?.wm?.exports?.main_loop_budget_at) cpu.set_jit_config(5, Number(value === "auto"));
+  }
+  function updateEngineStatus() {""", 1)
+        html = html.replace(
+            '<select id="jit-threshold">',
+            '<select id="jit-threshold"><option value="auto" selected>Adaptive (default)</option>',
+            1,
+        ).replace('value="50000" selected>50,000 · aggressive default', 'value="50000">50,000 · aggressive', 1)
+    elif adaptive_jit not in html:
+        raise ValueError("BrowserOS JIT configuration hook is missing")
+    if "      this.cpuBudget = 1;\n      this.mode = Object.hasOwn" not in html:
+        html = html.replace(
+            "      this.mode = Object.hasOwn(PERFORMANCE_PROFILES, value)",
+            "      this.cpuBudget = 1;\n      this.mode = Object.hasOwn(PERFORMANCE_PROFILES, value)",
+            1,
+        )
     return html
 
 
