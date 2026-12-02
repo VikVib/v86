@@ -1,6 +1,10 @@
 import { BrowserOSWorker } from "../../src/browser/browseros-worker-client.js";
 import { BOOT_ORDER_CD_FIRST, BOOT_ORDER_HD_FIRST } from "../../src/rtc.js";
 
+// The adapter imports load the library's browser global. Keep the manager's
+// patched constructor as the page entry point.
+globalThis.V86 = globalThis.BrowserOSCustomV86;
+
 const dialog = document.querySelector("#browseros-performance-dialog");
 const find = id => dialog.querySelector("#browseros-" + id);
 const screen = find("worker-screen");
@@ -34,7 +38,7 @@ function compile(engine)
 {
     if(!modules.has(engine))
     {
-        const prefix = engine === "legacy" ? "vendor/" : "vendor/custom/";
+        const prefix = "vendor/custom/";
         const pending = Promise.resolve().then(async () => {
             // Keep references to assets even after the VM manager decodes them.
             if(engine === "profile")
@@ -201,11 +205,10 @@ function watchFrames(emulator)
     return () => frames;
 }
 
-async function createMain(engine, config)
+async function createMain(config)
 {
-    const module = await compile(engine);
-    const ctor = engine === "legacy" ? globalThis.BrowserOSLegacyV86 : globalThis.BrowserOSCustomV86;
-    const emulator = new ctor({
+    const module = await compile("custom");
+    const emulator = new globalThis.BrowserOSCustomV86({
         ...config, screen_container: screen,
         wasm_fn: async imports => (await WebAssembly.instantiate(module, imports)).exports,
     });
@@ -216,7 +219,7 @@ async function createMain(engine, config)
             emulator.add_listener("download-error", () => { clearTimeout(timer); reject(new Error("Benchmark BIOS load failed.")); });
         });
         const cpu = emulator.v86.cpu;
-        if(engine === "custom" && cpu.wm.exports["main_loop_budget_at"])
+        if(cpu.wm.exports["main_loop_budget_at"])
         {
             cpu.set_jit_config(4, 100000);
             cpu.set_jit_config(5, 1);
@@ -236,7 +239,7 @@ async function measure(engine)
     config.fda = { buffer: boot.buffer };
     const worker = engine === "worker" || engine === "profile";
     const emulator = worker ? await createWorker(config, engine === "profile" ? engine : "custom") :
-        await createMain(engine, config);
+        await createMain(config);
     let animation;
     try {
         const frames = watchFrames(emulator);
@@ -296,8 +299,7 @@ benchmarkButton.onclick = () => runTask(async () => {
     table.tBodies[0].replaceChildren();
     table.hidden = false;
     find("profile-output").hidden = true;
-    for(const [label, engine] of [["Original v86", "legacy"], ["Custom v86 · main thread", "custom"],
-        ["Custom v86 · Worker", "worker"]])
+    for(const [label, engine] of [["Main thread", "custom"], ["CPU Worker", "worker"]])
     {
         status.textContent = "Measuring " + label + "…";
         appendResult(label, await measure(engine));

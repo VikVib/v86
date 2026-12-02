@@ -110,7 +110,7 @@ def tune_manager(html):
             '<select id="jit-threshold"><option value="auto" selected>Adaptive (default)</option>',
             1,
         ).replace('value="50000" selected>50,000 · aggressive default', 'value="50000">50,000 · aggressive', 1)
-    elif adaptive_jit not in html:
+    elif adaptive_jit not in html and '      configureCustomJIT(emu, $("#jit-threshold").value);' not in html:
         raise ValueError("BrowserOS JIT configuration hook is missing")
     if "      this.cpuBudget = 1;\n      this.mode = Object.hasOwn" not in html:
         html = html.replace(
@@ -118,6 +118,88 @@ def tune_manager(html):
             "      this.cpuBudget = 1;\n      this.mode = Object.hasOwn(PERFORMANCE_PROFILES, value)",
             1,
         )
+    return html
+
+
+def use_performance_engine(html):
+    legacy_script = '<script id="browseros-emulator">'
+    if legacy_script in html:
+        prefix, legacy = html.split(legacy_script, 1)
+        _, suffix = legacy.split("</script>", 1)
+        html = prefix + suffix
+
+    def change(old, new):
+        nonlocal html
+        if old in html:
+            html = html.replace(old, new, 1)
+        elif new not in html:
+            raise ValueError("Missing portable engine hook: " + old.splitlines()[0])
+
+    change(
+        "window.BrowserOSCustomV86=window.V86;window.V86=window.BrowserOSLegacyV86;",
+        "window.BrowserOSCustomV86=window.V86;",
+    )
+    html = html.replace(
+        '<label for="runtime-engine">Emulator engine · next cold boot</label>'
+        '<select id="runtime-engine"><option value="custom">BrowserOS custom v86 · experimental</option>'
+        '<option value="legacy">Original v86 · compatibility</option></select>',
+        "",
+        1,
+    )
+    change(
+        '  async function wasmFactory(imports, runtime = "legacy") {\n'
+        '    const prefix = runtime === "custom" ? "vendor/custom/" : "vendor/";',
+        '  async function wasmFactory(imports) {\n'
+        '    const prefix = "vendor/custom/";\n'
+        '    const runtime = "performance";',
+    )
+    change(
+        '  function prepareRuntime(options, runtime = "legacy") {\n'
+        '    options.wasm_fn = imports => wasmFactory(imports, runtime);',
+        '  function prepareRuntime(options) {\n'
+        '    options.wasm_fn = wasmFactory;',
+    )
+    change(
+        '      const runtime = snapshot ? runtimeForState(snapshot.engine) : $("#runtime-engine").value;\n'
+        '      config.runtimeEngine = runtime;\n'
+        '      const options = prepareRuntime(v86Options(config, media, $("#screen")), runtime);\n'
+        '      if (runtime === "custom") {\n'
+        '        options.screen = { renderer: $("#graphics-backend").value === "canvas" ? "canvas" : "webgl" };\n'
+        '        options.cpu_count = 1;\n'
+        '      }',
+        '      config.runtimeEngine = "custom";\n'
+        '      const options = prepareRuntime(v86Options(config, media, $("#screen")));\n'
+        '      options.screen = { renderer: $("#graphics-backend").value === "canvas" ? "canvas" : "webgl" };\n'
+        '      options.cpu_count = 1;',
+    )
+    change(
+        'runtime === "custom" ? "BrowserOS custom v86" : "Legacy v86"',
+        '"v86 performance build"',
+    )
+    change(
+        'new (runtime === "custom" ? window.BrowserOSCustomV86 : window.BrowserOSLegacyV86)(options)',
+        'new window.BrowserOSCustomV86(options)',
+    )
+    change(
+        '      if (runtime === "custom") configureCustomJIT(emu, $("#jit-threshold").value);',
+        '      configureCustomJIT(emu, $("#jit-threshold").value);',
+    )
+    change('a.config.runtimeEngine === "custom" ? "Custom v86" : "Original v86"', '"v86 performance build"')
+    change(
+        '(vm.config.runtimeEngine === "custom" ? "Custom v86 · " + '
+        '(vm.emu.screen_adapter?.browserosRenderer?.() === "webgl" ? "WebGL framebuffer" : "Canvas 2D") '
+        '+ " · 1 vCPU" : "Original v86 · Canvas 2D · 1 vCPU") : '
+        '"Settings apply on next cold boot. Existing saved sessions use their original engine."',
+        '("v86 performance build · " + '
+        '(vm.emu.screen_adapter?.browserosRenderer?.() === "webgl" ? "WebGL framebuffer" : "Canvas 2D") '
+        '+ " · 1 vCPU") : "v86 performance build · Display settings apply on next launch."',
+    )
+    change('["runtime-engine", "graphics-backend", "jit-threshold", "disk-cache-budget"]',
+           '["graphics-backend", "jit-threshold", "disk-cache-budget"]')
+    change('(id === "runtime-engine" || id === "graphics-backend") && active',
+           'id === "graphics-backend" && active')
+    for name in ("v86.wasm", "v86-fallback.wasm"):
+        html = html.replace("vendor/" + name, "vendor/custom/" + name)
     return html
 
 
@@ -132,16 +214,19 @@ def main():
         panel_start = html.index("<style>\n#browseros-performance-dialog")
         html = html[:panel_start] + "</body></html>"
         html = html.replace('<button id="browseros-performance-open" type="button">Performance</button>', "", 1)
-    html = tune_storage(tune_manager(html))
+    html = use_performance_engine(tune_storage(tune_manager(html)))
     marker = '<script id="portable-resources" type="application/json">'
     prefix, remainder = html.split(marker, 1)
     packed, suffix = remainder.split("</script>", 1)
     resources = json.loads(packed)
     assets = resources["assets"]
     for name in ("v86.wasm", "v86-fallback.wasm"):
+        assets.pop("vendor/" + name, None)
         assets["vendor/custom/" + name] = encode((root / "build" / name).read_bytes())
     if args.profiler:
         assets["performance/v86-profile.wasm"] = encode((root / "build/v86-profile.wasm").read_bytes())
+    else:
+        assets.pop("performance/v86-profile.wasm", None)
     assets["performance/worker.js"] = encode(bundle("src/browser/browseros-cpu-worker.js"))
     with tempfile.TemporaryDirectory() as tmp:
         obj, binary = Path(tmp) / "boot.o", Path(tmp) / "boot.bin"
