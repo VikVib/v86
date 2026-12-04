@@ -1272,6 +1272,7 @@ VGAScreen.prototype.update_vga_size = function()
 
 VGAScreen.prototype.update_layers = function()
 {
+    this.layers_dirty = true;
     if(!this.graphical_mode)
     {
         this.text_mode_redraw();
@@ -2554,11 +2555,10 @@ VGAScreen.prototype.screen_fill_buffer = function()
             max_y = (((this.cpu.svga_dirty_bitmap_max_offset[0] / bytes_per_pixel | 0) - this.svga_offset) / this.svga_width | 0) + 1;
         }
 
+        min_y = Math.max(min_y, 0);
+        max_y = Math.min(max_y, this.svga_height);
         if(min_y < max_y)
         {
-            min_y = Math.max(min_y, 0);
-            max_y = Math.min(max_y, this.svga_height);
-
             this.screen.update_buffer([{
                 image_data: this.image_data,
                 screen_x: 0, screen_y: min_y,
@@ -2570,9 +2570,13 @@ VGAScreen.prototype.screen_fill_buffer = function()
     }
     else
     {
-        this.vga_replot();
-        this.vga_redraw();
-        this.screen.update_buffer(this.layers);
+        if(this.diff_plot_min <= this.diff_plot_max) this.vga_replot();
+        if(this.diff_addr_min <= this.diff_addr_max) this.vga_redraw();
+        if(this.layers_dirty || this.diff_addr_min <= this.diff_addr_max)
+        {
+            this.screen.update_buffer(this.layers);
+            this.layers_dirty = false;
+        }
     }
 
     this.reset_diffs();

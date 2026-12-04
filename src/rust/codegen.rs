@@ -498,7 +498,22 @@ pub fn gen_modrm_resolve_with_esp_offset(
 
 pub fn gen_set_reg8_r(ctx: &mut JitContext, dest: u32, src: u32) {
     // generates: reg8[r_dest] = reg8[r_src]
-    if src != dest {
+    if src == dest {
+        return;
+    }
+    if (regs::AH..=regs::BH).contains(&src) && (regs::AH..=regs::BH).contains(&dest) {
+        // Both bytes are already in bits 8..15. Preserve all other bits
+        // without shifting the source down and then back up.
+        ctx.builder.get_local(&ctx.register_locals[(src - 4) as usize]);
+        ctx.builder.const_i32(0xFF00);
+        ctx.builder.and_i32();
+        ctx.builder.get_local(&ctx.register_locals[(dest - 4) as usize]);
+        ctx.builder.const_i32(!0xFF00);
+        ctx.builder.and_i32();
+        ctx.builder.or_i32();
+        ctx.builder.set_local(&ctx.register_locals[(dest - 4) as usize]);
+    }
+    else {
         gen_get_reg8(ctx, src);
         gen_set_reg8_unmasked(ctx, dest);
     }
@@ -764,14 +779,19 @@ fn gen_safe_read(
             let virt_address_local = ctx.builder.set_new_local();
             ctx.builder.const_i32(0);
             ctx.builder.get_local(&virt_address_local);
-            ctx.builder.load_unaligned_i64(0);
-            ctx.builder.store_unaligned_i64(where_to_write);
+            if cfg!(target_feature = "simd128") {
+                ctx.builder.load_v128(0);
+                ctx.builder.store_v128(where_to_write);
+            }
+            else {
+                ctx.builder.load_unaligned_i64(0);
+                ctx.builder.store_unaligned_i64(where_to_write);
 
-            ctx.builder.const_i32(0);
-            ctx.builder.get_local(&virt_address_local);
-            ctx.builder.load_unaligned_i64(8);
-            ctx.builder.store_unaligned_i64(where_to_write + 8);
-
+                ctx.builder.const_i32(0);
+                ctx.builder.get_local(&virt_address_local);
+                ctx.builder.load_unaligned_i64(8);
+                ctx.builder.store_unaligned_i64(where_to_write + 8);
+            }
             ctx.builder.free_local(virt_address_local);
         },
     }
@@ -1147,10 +1167,9 @@ pub fn gen_safe_read_write(
         GenSafeReadWriteValue::I32(ctx.builder.set_new_local())
     };
 
+    let writeback = ctx.builder.block_void();
     ctx.builder.get_local(&can_use_fast_path_local);
-
-    ctx.builder.eqz_i32();
-    ctx.builder.if_void();
+    ctx.builder.br_if(writeback);
     {
         ctx.builder.get_local(&address_local);
 
@@ -1788,18 +1807,13 @@ pub fn gen_getzf(ctx: &mut JitContext, negate: ConditionNegate) {
             ctx.builder.if_i32();
 
             gen_get_last_result(ctx.builder, &ctx.previous_instruction);
-            let last_result = ctx.builder.tee_new_local();
-            ctx.builder.const_i32(-1);
-            ctx.builder.xor_i32();
-            ctx.builder.get_local(&last_result);
-            ctx.builder.free_local(last_result);
-            ctx.builder.const_i32(1);
-            ctx.builder.sub_i32();
-            ctx.builder.and_i32();
+            // Shift the guest operand's low 8, 16 or 32 bits to the top of
+            // the word, dropping any bits outside that width before testing ZF.
             gen_get_last_op_size(ctx.builder);
-            ctx.builder.shr_u_i32();
-            ctx.builder.const_i32(1);
-            ctx.builder.and_i32();
+            ctx.builder.const_i32(31);
+            ctx.builder.xor_i32();
+            ctx.builder.shl_i32();
+            ctx.builder.eqz_i32();
 
             ctx.builder.else_();
             gen_get_flags(ctx.builder);
@@ -2669,29 +2683,41 @@ pub fn gen_condition_fn(ctx: &mut JitContext, condition: u8) {
 }
 
 pub fn gen_move_registers_from_locals_to_memory(ctx: &mut JitContext) {
+    gen_store_registers(ctx, 0xFF);
+}
+
+pub fn gen_store_registers(ctx: &mut JitContext, mut mask: u8) {
     if cfg!(feature = "profiler") {
         let instruction = memory::read32s(ctx.start_of_current_instruction) as u32;
         opstats::gen_opstat_unguarded_register(ctx.builder, instruction);
     }
 
-    for i in 0..8 {
+    while mask != 0 {
+        let reg = mask.trailing_zeros();
+        mask &= mask - 1;
         ctx.builder
-            .const_i32(global_pointers::get_reg32_offset(i as u32) as i32);
-        ctx.builder.get_local(&ctx.register_locals[i]);
+            .const_i32(global_pointers::get_reg32_offset(reg) as i32);
+        ctx.builder.get_local(&ctx.reg(reg));
         ctx.builder.store_aligned_i32(0);
     }
 }
+
 pub fn gen_move_registers_from_memory_to_locals(ctx: &mut JitContext) {
+    gen_load_registers(ctx, 0xFF);
+}
+
+pub fn gen_load_registers(ctx: &mut JitContext, mut mask: u8) {
     if cfg!(feature = "profiler") {
         let instruction = memory::read32s(ctx.start_of_current_instruction) as u32;
         opstats::gen_opstat_unguarded_register(ctx.builder, instruction);
     }
 
-    for i in 0..8 {
+    while mask != 0 {
+        let reg = mask.trailing_zeros();
+        mask &= mask - 1;
         ctx.builder
-            .const_i32(global_pointers::get_reg32_offset(i as u32) as i32);
-        ctx.builder.load_aligned_i32(0);
-        ctx.builder.set_local(&ctx.register_locals[i]);
+            .load_fixed_i32(global_pointers::get_reg32_offset(reg));
+        ctx.builder.set_local(&ctx.reg(reg));
     }
 }
 

@@ -1,0 +1,41 @@
+<style>
+#browseros-performance-dialog { width: min(760px, calc(100vw - 30px)); max-height: 92vh; overflow: auto; padding: 20px; }
+#browseros-performance-dialog header, #browseros-performance-dialog .performance-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-bottom: 14px; }
+#browseros-performance-dialog header { justify-content: space-between; }
+#browseros-performance-dialog h2 { margin: 0; }
+#browseros-performance-dialog label { display: grid; gap: 4px; }
+#browseros-worker-screen { min-height: 120px; display: grid; place-items: center; overflow: auto; background: #000; margin-block: 12px; }
+#browseros-worker-screen canvas { max-width: 100%; image-rendering: pixelated; }
+#browseros-benchmark-results { width: 100%; border-collapse: collapse; text-align: left; }
+#browseros-benchmark-results th, #browseros-benchmark-results td { padding: 5px; border-bottom: 1px solid currentColor; }
+#browseros-profile-output { max-height: 240px; overflow: auto; }
+</style>
+<dialog id="browseros-performance-dialog" aria-labelledby="browseros-performance-title">
+  <header><h2 id="browseros-performance-title">v86 performance</h2><button id="browseros-worker-close" type="button">Close</button></header>
+  <div class="performance-row">
+    <label>Boot ISO <input type="file" id="browseros-worker-image" accept=".iso"></label>
+    <label>Raw disk <input type="file" id="browseros-worker-disk" accept=".img,.raw,.bin"></label>
+    <label>Saved Worker session <input type="file" id="browseros-worker-restore" accept=".bin"></label>
+    <label>RAM <select id="browseros-worker-memory"><option>64</option><option selected>128</option><option>256</option><option>512</option><option>1024</option></select></label>
+    <label>CPU scheduling <select id="browseros-worker-profile"><option value="balanced">Balanced</option><option value="performance">Performance</option><option value="eco">Power saver</option></select></label>
+  </div>
+  <div class="performance-row">
+    <button id="browseros-worker-start" type="button">Start on Worker</button>
+    <button id="browseros-worker-save" type="button" disabled>Download session</button>
+    <button id="browseros-worker-stop" type="button" disabled>Stop</button>
+  </div>
+  <small>Changes in this session are kept in memory until you download a session. Stopping or closing discards unsaved changes.</small>
+  <div id="browseros-worker-screen" tabindex="0" aria-label="Guest display"><div></div><canvas></canvas></div>
+  <div class="performance-row">
+    <button id="browseros-benchmark" type="button">Compare CPU modes</button>
+    <button id="browseros-profile-run" type="button" hidden>Profile Rust CPU</button>
+  </div>
+  <p id="browseros-worker-status" role="status">Ready.</p>
+  <table id="browseros-benchmark-results" hidden>
+    <caption>Same VGA boot workload and 32 MiB guest RAM for each engine. WASM RAM includes emulator allocations in linear memory. Input latency is key dispatch to guest acknowledgement. UI frame p95 measures long gaps between browser animation frames.</caption>
+    <thead><tr><th>Engine</th><th>MIPS</th><th>Display FPS</th><th>Input median (ms)</th><th>WASM RAM (MiB)</th><th>UI frame p95 (ms)</th></tr></thead>
+    <tbody></tbody>
+  </table>
+  <pre id="browseros-profile-output" hidden></pre>
+  <small>v86 performance branch build <code>__BROWSEROS_REVISION__</code></small>
+</dialog>

@@ -36,15 +36,12 @@ fn iter_dirty_pages(f: &dyn Fn(isize)) {
     let mut min_off = u32::MAX;
     let mut max_off = u32::MIN;
 
-    for (i, &word) in unsafe { dirty_bitmap.iter().enumerate() } {
-        if word == 0 {
-            continue;
-        }
-        for j in 0..64 {
-            if word & 1 << j == 0 {
-                continue;
-            }
-            let off = ((i << 6 | j) << 12) as isize;
+    for (i, &bits) in unsafe { dirty_bitmap.iter().enumerate() } {
+        let mut word = bits;
+        while word != 0 {
+            let bit = word.trailing_zeros() as usize;
+            word &= word - 1;
+            let off = ((i << 6 | bit) << 12) as isize;
             dbg_assert!(off < unsafe { memory::vga_memory_size as isize });
             if min_off == u32::MAX {
                 min_off = off as u32;
@@ -60,33 +57,49 @@ fn iter_dirty_pages(f: &dyn Fn(isize)) {
     }
 }
 
+// Each little-endian pixel is B,G,R,X in guest VRAM and R,G,B,255 on the host.
+unsafe fn copy_bgrx_to_rgba(src: *const u32, dst: *mut u32, pixels: usize) {
+    let mut i = 0;
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        use std::arch::wasm32::*;
+        let alpha = u8x16_splat(255);
+        while i + 4 <= pixels {
+            let bgrx = v128_load(src.add(i).cast());
+            let rgba = i8x16_shuffle::<2, 1, 0, 16, 6, 5, 4, 16, 10, 9, 8, 16, 14, 13, 12, 16>(
+                bgrx, alpha,
+            );
+            v128_store(dst.add(i).cast(), rgba);
+            i += 4;
+        }
+    }
+    while i < pixels {
+        let pixel = *src.add(i);
+        *dst.add(i) = (pixel & 0xFF) << 16 | (pixel >> 16) & 0xFF |
+            pixel & 0xFF00 | 0xFF00_0000;
+        i += 1;
+    }
+}
+
 #[no_mangle]
 pub unsafe fn svga_fill_pixel_buffer(bpp: u32, svga_dest_offset: u32) {
     let debug_bounds = false;
 
     match bpp {
-        32 => iter_dirty_pages(&|off| {
-            dbg_assert!(off >= 0);
-            let src = memory::vga_mem8.offset(off) as *const u32;
-            let dest_offset = off / 4 - svga_dest_offset as isize;
-            let dest = dest_buffer.as_mut_ptr().offset(dest_offset) as *mut u32;
-            let end = if dest_offset < 0 {
-                0
-            }
-            else {
-                isize::min(1024, dest_buffer.len() as isize - dest_offset)
-            };
-
-            dbg_assert!(src as u32 % 8 == 0);
-            dbg_assert!(dest as u32 % 8 == 0);
-            for i in 0..end {
-                dbg_assert!(off + i < memory::vga_memory_size as isize);
-                let dword = *src.offset(i);
-                let dword = if debug_bounds && (i == 0 || i == end - 1) { 0xFFFFFF } else { dword };
-                dbg_assert!(dest_offset + i < dest_buffer.len() as isize);
-                *dest.offset(i) = dword << 16 | dword >> 16 & 0xFF | dword & 0xFF00 | 0xFF00_0000;
-            }
-        }),
+        32 => {
+            let visible_start = svga_dest_offset as usize;
+            let visible_end = visible_start.saturating_add(dest_buffer.len());
+            iter_dirty_pages(&|off| {
+                let first = off as usize / 4;
+                let start = first.max(visible_start);
+                let end = (first + 1024).min(visible_end);
+                if start < end {
+                    let src = (memory::vga_mem8 as *const u32).add(start);
+                    let dst = dest_buffer.as_mut_ptr().add(start - visible_start);
+                    copy_bgrx_to_rgba(src, dst, end - start);
+                }
+            });
+        },
         24 => iter_dirty_pages(&|off| {
             dbg_assert!(off >= 0 && off < memory::vga_memory_size as isize);
             let off = off - off % 3;

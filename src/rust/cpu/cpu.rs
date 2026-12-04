@@ -3376,9 +3376,18 @@ pub unsafe fn segment_prefix_op(seg: i32) {
 
 #[no_mangle]
 pub unsafe fn main_loop() -> f64 {
-    profiler::stat_increment(stat::MAIN_LOOP);
+    main_loop_budget(TIME_PER_FRAME)
+}
 
-    let start = js::microtick();
+#[no_mangle]
+pub unsafe fn main_loop_budget(budget_ms: f64) -> f64 {
+    main_loop_budget_at(budget_ms, js::microtick())
+}
+
+// BrowserOS has already sampled the same clock when choosing the budget.
+#[no_mangle]
+pub unsafe fn main_loop_budget_at(budget_ms: f64, start: f64) -> f64 {
+    profiler::stat_increment(stat::MAIN_LOOP);
 
     if *in_hlt {
         if *flags & FLAG_INTERRUPT != 0 {
@@ -3405,7 +3414,7 @@ pub unsafe fn main_loop() -> f64 {
             return t;
         }
 
-        if now - start > TIME_PER_FRAME {
+        if now - start > budget_ms {
             break;
         }
     }

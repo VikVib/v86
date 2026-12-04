@@ -1,6 +1,7 @@
 #![allow(non_snake_case)]
 
 use crate::codegen;
+use crate::wasmgen::wasm_builder::PackedFloatOp;
 use crate::codegen::{BitSize, ConditionNegate};
 use crate::cpu::cpu::{
     FLAGS_ALL, FLAGS_DEFAULT, FLAGS_MASK, FLAG_ADJUST, FLAG_CARRY, FLAG_DIRECTION, FLAG_INTERRUPT,
@@ -5111,9 +5112,9 @@ define_instruction_read_write_mem32!(
 pub fn instr16_0FB1_reg_jit(ctx: &mut JitContext, r1: u32, r2: u32) {
     codegen::gen_get_reg16(ctx, r1);
     ctx.builder.const_i32(r2 as i32);
-    codegen::gen_move_registers_from_locals_to_memory(ctx);
+    codegen::gen_store_registers(ctx, 1 << r2 | 1 << regs::EAX);
     ctx.builder.call_fn2_ret("cmpxchg16");
-    codegen::gen_move_registers_from_memory_to_locals(ctx);
+    codegen::gen_load_registers(ctx, 1 << regs::EAX);
     codegen::gen_set_reg16(ctx, r1);
 }
 pub fn instr16_0FB1_mem_jit(ctx: &mut JitContext, modrm_byte: ModrmByte, r: u32) {
@@ -5121,9 +5122,9 @@ pub fn instr16_0FB1_mem_jit(ctx: &mut JitContext, modrm_byte: ModrmByte, r: u32)
     let address_local = ctx.builder.set_new_local();
     codegen::gen_safe_read_write(ctx, BitSize::WORD, &address_local, &|ref mut ctx| {
         ctx.builder.const_i32(r as i32);
-        codegen::gen_move_registers_from_locals_to_memory(ctx);
+        codegen::gen_store_registers(ctx, 1 << r | 1 << regs::EAX);
         ctx.builder.call_fn2_ret("cmpxchg16");
-        codegen::gen_move_registers_from_memory_to_locals(ctx);
+        codegen::gen_load_registers(ctx, 1 << regs::EAX);
     });
     ctx.builder.free_local(address_local);
 }
@@ -5264,18 +5265,18 @@ pub fn instr16_0FC1_mem_jit(ctx: &mut JitContext, modrm_byte: ModrmByte, r: u32)
     let address_local = ctx.builder.set_new_local();
     codegen::gen_safe_read_write(ctx, BitSize::WORD, &address_local, &|ref mut ctx| {
         ctx.builder.const_i32(r as i32);
-        codegen::gen_move_registers_from_locals_to_memory(ctx);
+        codegen::gen_store_registers(ctx, 1 << r);
         ctx.builder.call_fn2_ret("xadd16");
-        codegen::gen_move_registers_from_memory_to_locals(ctx);
+        codegen::gen_load_registers(ctx, 1 << r);
     });
     ctx.builder.free_local(address_local);
 }
 pub fn instr16_0FC1_reg_jit(ctx: &mut JitContext, r1: u32, r2: u32) {
     codegen::gen_get_reg16(ctx, r1);
     ctx.builder.const_i32(r2 as i32);
-    codegen::gen_move_registers_from_locals_to_memory(ctx);
+    codegen::gen_store_registers(ctx, 1 << r2);
     ctx.builder.call_fn2_ret("xadd16");
-    codegen::gen_move_registers_from_memory_to_locals(ctx);
+    codegen::gen_load_registers(ctx, 1 << r2);
     codegen::gen_set_reg16(ctx, r1);
 }
 
@@ -6090,17 +6091,44 @@ pub fn instr_660F57_reg_jit(ctx: &mut JitContext, r1: u32, r2: u32) {
     sse_read128_xmm_xmm(ctx, "instr_660F57", r1, r2);
 }
 
+fn packed_float_reg_jit(
+    ctx: &mut JitContext,
+    r1: u32,
+    r2: u32,
+    op: PackedFloatOp,
+    scalar_helper: &str,
+) {
+    if cfg!(target_feature = "simd128") {
+        let src = global_pointers::get_reg_xmm_offset(r1);
+        let dst = global_pointers::get_reg_xmm_offset(r2);
+        let (left, right) = match op {
+            PackedFloatOp::Sub32 | PackedFloatOp::Sub64 | PackedFloatOp::Div32 | PackedFloatOp::Div64 => (dst, src),
+            _ => (src, dst),
+        };
+        ctx.builder.const_i32(0);
+        ctx.builder.const_i32(0);
+        ctx.builder.load_v128(left);
+        ctx.builder.const_i32(0);
+        ctx.builder.load_v128(right);
+        ctx.builder.packed_float_op(op);
+        ctx.builder.store_v128(dst);
+    }
+    else {
+        sse_read128_xmm_xmm(ctx, scalar_helper, r1, r2);
+    }
+}
+
 pub fn instr_0F58_mem_jit(ctx: &mut JitContext, modrm_byte: ModrmByte, r: u32) {
     sse_read128_xmm_mem(ctx, "instr_0F58", modrm_byte, r);
 }
 pub fn instr_0F58_reg_jit(ctx: &mut JitContext, r1: u32, r2: u32) {
-    sse_read128_xmm_xmm(ctx, "instr_0F58", r1, r2);
+    packed_float_reg_jit(ctx, r1, r2, PackedFloatOp::Add32, "instr_0F58");
 }
 pub fn instr_660F58_mem_jit(ctx: &mut JitContext, modrm_byte: ModrmByte, r: u32) {
     sse_read128_xmm_mem(ctx, "instr_660F58", modrm_byte, r);
 }
 pub fn instr_660F58_reg_jit(ctx: &mut JitContext, r1: u32, r2: u32) {
-    sse_read128_xmm_xmm(ctx, "instr_660F58", r1, r2);
+    packed_float_reg_jit(ctx, r1, r2, PackedFloatOp::Add64, "instr_660F58");
 }
 pub fn instr_F20F58_mem_jit(ctx: &mut JitContext, modrm_byte: ModrmByte, r: u32) {
     sse_read64_xmm_mem(ctx, "instr_F20F58", modrm_byte, r);
@@ -6119,13 +6147,13 @@ pub fn instr_0F59_mem_jit(ctx: &mut JitContext, modrm_byte: ModrmByte, r: u32) {
     sse_read128_xmm_mem(ctx, "instr_0F59", modrm_byte, r);
 }
 pub fn instr_0F59_reg_jit(ctx: &mut JitContext, r1: u32, r2: u32) {
-    sse_read128_xmm_xmm(ctx, "instr_0F59", r1, r2);
+    packed_float_reg_jit(ctx, r1, r2, PackedFloatOp::Mul32, "instr_0F59");
 }
 pub fn instr_660F59_mem_jit(ctx: &mut JitContext, modrm_byte: ModrmByte, r: u32) {
     sse_read128_xmm_mem(ctx, "instr_660F59", modrm_byte, r);
 }
 pub fn instr_660F59_reg_jit(ctx: &mut JitContext, r1: u32, r2: u32) {
-    sse_read128_xmm_xmm(ctx, "instr_660F59", r1, r2);
+    packed_float_reg_jit(ctx, r1, r2, PackedFloatOp::Mul64, "instr_660F59");
 }
 pub fn instr_F20F59_mem_jit(ctx: &mut JitContext, modrm_byte: ModrmByte, r: u32) {
     sse_read64_xmm_mem(ctx, "instr_F20F59", modrm_byte, r);
@@ -6188,13 +6216,13 @@ pub fn instr_0F5C_mem_jit(ctx: &mut JitContext, modrm_byte: ModrmByte, r: u32) {
     sse_read128_xmm_mem(ctx, "instr_0F5C", modrm_byte, r);
 }
 pub fn instr_0F5C_reg_jit(ctx: &mut JitContext, r1: u32, r2: u32) {
-    sse_read128_xmm_xmm(ctx, "instr_0F5C", r1, r2);
+    packed_float_reg_jit(ctx, r1, r2, PackedFloatOp::Sub32, "instr_0F5C");
 }
 pub fn instr_660F5C_mem_jit(ctx: &mut JitContext, modrm_byte: ModrmByte, r: u32) {
     sse_read128_xmm_mem(ctx, "instr_660F5C", modrm_byte, r);
 }
 pub fn instr_660F5C_reg_jit(ctx: &mut JitContext, r1: u32, r2: u32) {
-    sse_read128_xmm_xmm(ctx, "instr_660F5C", r1, r2);
+    packed_float_reg_jit(ctx, r1, r2, PackedFloatOp::Sub64, "instr_660F5C");
 }
 pub fn instr_F20F5C_mem_jit(ctx: &mut JitContext, modrm_byte: ModrmByte, r: u32) {
     sse_read64_xmm_mem(ctx, "instr_F20F5C", modrm_byte, r);
@@ -6238,13 +6266,13 @@ pub fn instr_0F5E_mem_jit(ctx: &mut JitContext, modrm_byte: ModrmByte, r: u32) {
     sse_read128_xmm_mem(ctx, "instr_0F5E", modrm_byte, r);
 }
 pub fn instr_0F5E_reg_jit(ctx: &mut JitContext, r1: u32, r2: u32) {
-    sse_read128_xmm_xmm(ctx, "instr_0F5E", r1, r2);
+    packed_float_reg_jit(ctx, r1, r2, PackedFloatOp::Div32, "instr_0F5E");
 }
 pub fn instr_660F5E_mem_jit(ctx: &mut JitContext, modrm_byte: ModrmByte, r: u32) {
     sse_read128_xmm_mem(ctx, "instr_660F5E", modrm_byte, r);
 }
 pub fn instr_660F5E_reg_jit(ctx: &mut JitContext, r1: u32, r2: u32) {
-    sse_read128_xmm_xmm(ctx, "instr_660F5E", r1, r2);
+    packed_float_reg_jit(ctx, r1, r2, PackedFloatOp::Div64, "instr_660F5E");
 }
 pub fn instr_F20F5E_mem_jit(ctx: &mut JitContext, modrm_byte: ModrmByte, r: u32) {
     sse_read64_xmm_mem(ctx, "instr_F20F5E", modrm_byte, r);
